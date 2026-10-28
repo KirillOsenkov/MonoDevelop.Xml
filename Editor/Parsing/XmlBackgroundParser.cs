@@ -50,6 +50,10 @@ namespace MonoDevelop.Xml.Editor.Parsing
 
 		static int MaximumCompatiblePosition (ITextSnapshot snapshotA, ITextSnapshot snapshotB)
 		{
+			if (snapshotA.TextBuffer != snapshotB.TextBuffer) {
+				return 0;
+			}
+
 			var newVersion = snapshotA.Version;
 			var oldVersion = snapshotB.Version;
 
@@ -79,6 +83,9 @@ namespace MonoDevelop.Xml.Editor.Parsing
 					}
 				}
 				oldVersion = oldVersion.Next;
+				if (oldVersion == null) {
+					return 0;
+				}
 			}
 
 			return position;
