@@ -110,17 +110,26 @@ namespace MonoDevelop.Xml.Editor.Overtype
 		/// </summary>
 		public bool WouldHandle (ITextView textView, char typedChar)
 		{
-			var caret = textView.Caret.Position.BufferPosition;
-			var snapshot = caret.Snapshot;
-			var prefix = Prefix.GetSpan (snapshot);
-			if (canConsumePrefix && caret.Position == prefix.End && ConsumedPrefixLength < prefixText.Length && prefixText[ConsumedPrefixLength] == typedChar) {
+			if (WouldConsumePrefix (textView, typedChar)) {
 				return true;
 			}
 
+			var caret = textView.Caret.Position.BufferPosition;
+			var snapshot = caret.Snapshot;
 			var suffix = Suffix.GetSpan (snapshot);
 			return OvertypedSuffixLength < suffixText.Length
 				&& caret.Position == suffix.Start + OvertypedSuffixLength
 				&& suffixText[OvertypedSuffixLength] == typedChar;
+		}
+
+		/// <summary>
+		/// True when typing <paramref name="typedChar"/> now would be consumed by the prefix.
+		/// </summary>
+		public bool WouldConsumePrefix (ITextView textView, char typedChar)
+		{
+			var caret = textView.Caret.Position.BufferPosition;
+			var prefix = Prefix.GetSpan (caret.Snapshot);
+			return canConsumePrefix && caret.Position == prefix.End && ConsumedPrefixLength < prefixText.Length && prefixText[ConsumedPrefixLength] == typedChar;
 		}
 
 		/// <summary>
@@ -129,15 +138,15 @@ namespace MonoDevelop.Xml.Editor.Overtype
 		/// </summary>
 		internal bool TryHandle (ITextView textView, char typedChar)
 		{
-			var caret = textView.Caret.Position.BufferPosition;
-			var snapshot = caret.Snapshot;
-			var prefix = Prefix.GetSpan (snapshot);
-			if (canConsumePrefix && caret.Position == prefix.End && ConsumedPrefixLength < prefixText.Length && prefixText[ConsumedPrefixLength] == typedChar) {
+			if (WouldConsumePrefix (textView, typedChar)) {
 				ConsumedPrefixLength++;
 				return true;
 			}
 
 			canConsumePrefix = false;
+
+			var caret = textView.Caret.Position.BufferPosition;
+			var snapshot = caret.Snapshot;
 
 			var suffix = Suffix.GetSpan (snapshot);
 			if (OvertypedSuffixLength < suffixText.Length

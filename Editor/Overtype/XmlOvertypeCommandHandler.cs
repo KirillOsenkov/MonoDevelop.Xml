@@ -82,8 +82,11 @@ namespace MonoDevelop.Xml.Editor.Overtype
 				return false;
 			}
 
+			// a character of the prefix is never meant to commit: e.g. the " typed after = is the opening quote of the
+			// attribute value, even though " commits the completion session that was opened for the value
 			var completionSession = completionBroker.GetSession (view);
 			if (completionSession != null && !completionSession.IsDismissed
+				&& !session.WouldConsumePrefix (view, args.TypedChar)
 				&& completionSession.ShouldCommit (args.TypedChar, view.Caret.Position.BufferPosition, executionContext.OperationContext.UserCancellationToken)) {
 				return false;
 			}
