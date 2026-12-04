@@ -155,8 +155,8 @@ namespace MonoDevelop.Xml.Editor.Completion
 				if (triggerContext.SpineParser.Spine.TryFind<IAttributedXObject> (maxDepth: 1) is not IAttributedXObject attributedOb) {
 					throw new InvalidOperationException ("Did not find IAttributedXObject in stack for XmlCompletionTrigger.Attribute");
 				}
-				triggerContext.SpineParser.Clone ().AdvanceUntilEnded ((XObject)attributedOb, triggerContext.TriggerLocation.Snapshot, 1000);
 				var attributes = attributedOb.Attributes.ToDictionary (StringComparer.OrdinalIgnoreCase);
+				AddAttributesAfterCaret (attributes, triggerContext.SpineParser.Clone (), triggerContext.TriggerLocation);
 				yield return GetAttributeCompletionsAsync (triggerContext, attributedOb, attributes, cancellationToken);
 				break;
 
@@ -174,6 +174,53 @@ namespace MonoDevelop.Xml.Editor.Completion
 			case XmlCompletionTrigger.DeclarationOrCDataOrComment:
 				yield return GetDeclarationCompletionsAsync (triggerContext, cancellationToken);
 				break;
+			}
+		}
+
+		/// <summary>
+		/// Adds the attributes between the caret and the end of the tag
+		/// </summary>
+		/// <param name="parser">A spine parser at the location of the caret. Its state will be modified.</param>
+		static void AddAttributesAfterCaret (Dictionary<string, string> attributes, XmlSpineParser parser, SnapshotPoint caret)
+		{
+			if (parser.Spine.TryFind<IAttributedXObject> (maxDepth: 1) is not IAttributedXObject attributedObject) {
+				return;
+			}
+
+			const int maximumReadahead = 1000;
+
+			var snapshot = caret.Snapshot;
+			int position = caret.Position;
+			int limit = Math.Min (snapshot.Length, position + maximumReadahead);
+
+			var currentAttribute = parser.Spine.Peek () as XAttribute;
+			if (currentAttribute is not null) {
+				while (position < limit && XmlChar.IsNameChar (snapshot[position])) {
+					parser.Push (snapshot[position++]);
+				}
+
+				// the name that is being typed has no value yet. add one, else the parser treats the rest of the tag as malformed.
+				int next = position;
+				while (next < limit && XmlChar.IsWhitespace (snapshot[next])) {
+					next++;
+				}
+				if (next == limit || snapshot[next] != '=') {
+					parser.Push ('=');
+					parser.Push ('"');
+					parser.Push ('"');
+				}
+			}
+
+			while (position < limit && !((XObject)attributedObject).IsEnded) {
+				parser.Push (snapshot[position++]);
+			}
+
+			foreach (var attribute in attributedObject.Attributes) {
+				// the attribute whose name is being completed does not count
+				bool isCurrent = currentAttribute is null ? attribute.Span.Start == caret.Position : attribute == currentAttribute;
+				if (attribute.Name.IsValid && !isCurrent) {
+					attributes[attribute.Name.FullName] = attribute.Value ?? string.Empty;
+				}
 			}
 		}
 

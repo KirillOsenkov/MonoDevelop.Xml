@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +17,7 @@ using Microsoft.VisualStudio.Text.Editor.Commanding;
 using Microsoft.VisualStudio.Threading;
 
 using MonoDevelop.Xml.Logging;
+using MonoDevelop.Xml.Parser;
 
 namespace MonoDevelop.Xml.Editor.Completion;
 
@@ -41,6 +43,14 @@ public abstract class AbstractCompletionCommitManager<TSessionTriggerKind, TItem
 	protected abstract bool IsCommitCharForTriggerKind (TSessionTriggerKind trigger, IAsyncCompletionSession session, ITextSnapshot snapshot, char typedChar);
 
 	/// <summary>
+	/// Whether the typed char dismisses the session without committing an item. The char can then trigger a new session. If the char
+	/// does not dismiss or commit the session, it is added to the text by which the items of the existing session are filtered.
+	/// The char must be one of the <see cref="PotentialCommitCharacters"/>.
+	/// </summary>
+	/// <param name="item">The item that would be committed, or <c>null</c> if it is not known yet.</param>
+	protected virtual bool IsDismissChar (TSessionTriggerKind trigger, IAsyncCompletionSession session, CompletionItem? item, ITextSnapshot snapshot, char typedChar) => false;
+
+	/// <summary>
 	/// When committing an item with a <see cref="TSessionTriggerKind"/> value on a session with a <see cref="TSessionTriggerKind"/> value,
 	/// this will be called to commit that item.
 	/// </summary>
@@ -59,7 +69,7 @@ public abstract class AbstractCompletionCommitManager<TSessionTriggerKind, TItem
 		// NOTE: Returning false will not actually prevent the item from getting committed as another commit manager might handle it.
 		// We must also explicitly cancel the commit in TryCommit.
 		if (session.Properties.TryGetProperty (typeof (TSessionTriggerKind), out TSessionTriggerKind trigger)) {
-			return IsCommitCharForTriggerKind (trigger, session, location.Snapshot, typedChar);
+			return IsDismissChar (trigger, session, null, location.Snapshot, typedChar) || IsCommitCharForTriggerKind (trigger, session, location.Snapshot, typedChar);
 		};
 
 		return false;
@@ -82,6 +92,11 @@ public abstract class AbstractCompletionCommitManager<TSessionTriggerKind, TItem
 			return CommitResult.Unhandled;
 		};
 
+		// Claim to have committed the item without changing anything. This is what dismisses the session before the char is inserted.
+		if (IsDismissChar (trigger, session, item, buffer.CurrentSnapshot, typedChar)) {
+			return CommitResult.Handled;
+		}
+
 		// If we did participate in the session and we don't consider the typed char to be a commit char for this trigger, cancel the commit.
 		// This prevents lower-priority generic commit manager from committing items with chars that could have matched our items.
 		// '\0' is an explicit commit with no typed char (Ctrl+Space commit-if-unique, mouse click) and must go through like Enter/Tab.
@@ -100,10 +115,55 @@ public abstract class AbstractCompletionCommitManager<TSessionTriggerKind, TItem
 		// Note that this means that if we add any items and don't set an item kind, they will be handled by the
 		// default manager, which may not commit on all of our commit chars.
 		if (!item.Properties.TryGetProperty (typeof (TItemKind), out TItemKind itemKind)) {
-			return CommitResult.Unhandled;
+			return TryCommitItemWithoutKind (session, buffer, item, typedChar, token);
 		}
 
 		return TryCommitItemKind (itemKind, session, buffer, item, typedChar, token);
+	}
+
+	/// <summary>
+	/// Commit an item that has no <see cref="TItemKind"/> value. By default, it falls through to other commit managers.
+	/// </summary>
+	protected virtual CommitResult TryCommitItemWithoutKind (IAsyncCompletionSession session, ITextBuffer buffer, CompletionItem item, char typedChar, CancellationToken token)
+		=> CommitResult.Unhandled;
+
+	/// <summary>
+	/// When the caret is in the middle of a name ("Vert|ical"), the span only reaches the caret. Extend it to the rest of the name,
+	/// so that the commit replaces the whole name, but only if the text after the caret is the rest of the item, or the whole name is
+	/// a prefix of the item. Otherwise unrelated text right after the caret ("Type|IMAGE_FILE_HEADER") would be deleted by the commit.
+	/// </summary>
+	protected static bool TryExtendSpanToWholeName (ref SnapshotSpan span, string insertText)
+	{
+		var snapshot = span.Snapshot;
+
+		// this does not depend on where names end: "Read| Me.txt" is a filename with a space, "Config|uration.ToUpper()" is a property name
+		if (insertText.Length > span.Length && span.Start.Position + insertText.Length <= snapshot.Length
+			&& string.Equals (snapshot.GetText (span.Start, insertText.Length), insertText, StringComparison.OrdinalIgnoreCase)) {
+			span = new SnapshotSpan (snapshot, span.Start, insertText.Length);
+			return true;
+		}
+
+		int nameEnd = span.End;
+		while (nameEnd < snapshot.Length && XmlChar.IsNameChar (snapshot[nameEnd])) {
+			nameEnd++;
+		}
+
+		if (nameEnd == span.End) {
+			return false;
+		}
+
+		var wholeName = snapshot.GetText (span.Start, nameEnd - span.Start);
+
+		// when the first part of a name was replaced ("dat|.txt"), the item includes the extension that is already there
+		bool isFollowedByExtension = snapshot[span.End] == '.'
+			&& insertText.EndsWith (wholeName.Substring (span.Length), StringComparison.OrdinalIgnoreCase);
+
+		if (!isFollowedByExtension && !insertText.StartsWith (wholeName, StringComparison.OrdinalIgnoreCase)) {
+			return false;
+		}
+
+		span = new SnapshotSpan (snapshot, span.Start, wholeName.Length);
+		return true;
 	}
 
 	/// <summary>

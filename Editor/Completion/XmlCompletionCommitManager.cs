@@ -116,7 +116,13 @@ class XmlCompletionCommitManager (ILogger logger, JoinableTaskContext joinableTa
 					goto case XmlCompletionItemKind.Element;
 				}
 
-				ExtendSpanToConsume (ref span, '>');
+				// the name of an existing element is being changed, so keep its attributes and content
+				var nameSpan = span;
+				TryExtendSpanToWholeName (ref nameSpan, item.InsertText);
+				if (IsFollowedByRestOfTag (nameSpan.End)) {
+					ReplaceSpanAndMoveCaret (session, buffer, nameSpan, item.InsertText, item.InsertText.Length);
+					return CommitResult.Handled;
+				}
 
 				string insertionText = $"{item.InsertText}/>";
 				ReplaceSpanAndMoveCaret (session, buffer, span, insertionText, item.InsertText.Length);
@@ -129,21 +135,24 @@ class XmlCompletionCommitManager (ILogger logger, JoinableTaskContext joinableTa
 				return CommitResult.Handled;
 			}
 		case XmlCompletionItemKind.Attribute: {
-				// when the caret is mid-name ("Vert|ical"), the span only reaches the caret;
-				// consume the rest of the name so the commit replaces the whole name - but only when the
-				// whole word is a prefix of the item, otherwise unrelated text right after the caret
-				// ("Type|IMAGE_FILE_HEADER") would be deleted by the commit
 				var nameSnapshot = span.Snapshot;
-				int nameEnd = span.End;
-				while (nameEnd < nameSnapshot.Length && XmlChar.IsNameChar (nameSnapshot[nameEnd])) {
-					nameEnd++;
-				}
+				TryExtendSpanToWholeName (ref span, item.InsertText);
 
-				if (nameEnd > span.End) {
-					var wholeName = nameSnapshot.GetText (span.Start, nameEnd - span.Start);
-					if (item.InsertText.StartsWith (wholeName, StringComparison.OrdinalIgnoreCase)) {
-						span = new SnapshotSpan (nameSnapshot, span.Start, nameEnd - span.Start);
+				int followingCharPosition = span.End;
+				while (followingCharPosition < nameSnapshot.Length && char.IsWhiteSpace (nameSnapshot[followingCharPosition])) {
+					followingCharPosition++;
+				}
+				bool hasValue = followingCharPosition < nameSnapshot.Length && nameSnapshot[followingCharPosition] == '=';
+
+				// type over the existing =
+				if (typedChar == '=' && hasValue) {
+					ReplaceSpanAndMoveCaret (session, buffer, span, item.InsertText, item.InsertText.Length + followingCharPosition - span.End + 1);
+					// the opening quote is typed next
+					var caretAfterEquals = session.TextView.Caret.Position.BufferPosition;
+					if (caretAfterEquals.Position < caretAfterEquals.Snapshot.Length && caretAfterEquals.GetChar () is '"' or '\'') {
+						XmlOvertypeSessions.Get (session.TextView).Start (new Span (caretAfterEquals.Position, 0), new Span (caretAfterEquals.Position, 1));
 					}
+					return CommitSwallowChar;
 				}
 
 				// simple handling if it might interfere with typing or auto attributes are disabled
@@ -154,12 +163,7 @@ class XmlCompletionCommitManager (ILogger logger, JoinableTaskContext joinableTa
 
 				// the attribute already has a value ("Vertical|=\"2\"" - completing or fixing the casing of an
 				// existing name): replace just the name, appending ="" would yield name=""="value"
-				int followingCharPosition = span.End;
-				while (followingCharPosition < nameSnapshot.Length && char.IsWhiteSpace (nameSnapshot[followingCharPosition])) {
-					followingCharPosition++;
-				}
-
-				if (followingCharPosition < nameSnapshot.Length && nameSnapshot[followingCharPosition] == '=') {
+				if (hasValue) {
 					ReplaceSpanAndMoveCaret (session, buffer, span, item.InsertText, item.InsertText.Length);
 					return CommitResult.Handled;
 				}
@@ -207,7 +211,11 @@ class XmlCompletionCommitManager (ILogger logger, JoinableTaskContext joinableTa
 						}
 					}
 				}
-				ReplaceSpan (buffer, span, item.InsertText);
+				if (TryExtendSpanToWholeName (ref span, item.InsertText)) {
+					ReplaceSpanAndMoveCaret (session, buffer, span, item.InsertText, item.InsertText.Length);
+				} else {
+					ReplaceSpan (buffer, span, item.InsertText);
+				}
 				return CommitResult.Handled;
 			}
 		case XmlCompletionItemKind.AttributeValue: {
@@ -248,6 +256,47 @@ class XmlCompletionCommitManager (ILogger logger, JoinableTaskContext joinableTa
 			}
 		default:
 			throw new InvalidOperationException ($"Unhandled XmlCompletionItemKind value '{itemKind}'");
+		}
+	}
+
+	// Whether the end of an element name is followed by an attribute or the end of the tag, i.e. it is not a new element
+	static bool IsFollowedByRestOfTag (SnapshotPoint nameEnd)
+	{
+		var snapshot = nameEnd.Snapshot;
+		int position = nameEnd.Position;
+
+		while (position < snapshot.Length && XmlChar.IsNameChar (snapshot[position])) {
+			position++;
+		}
+
+		int whitespaceStart = position;
+		SkipWhitespace ();
+		if (position == snapshot.Length) {
+			return false;
+		}
+
+		switch (snapshot[position]) {
+		case '>':
+			return true;
+		case '/':
+			return position + 1 < snapshot.Length && snapshot[position + 1] == '>';
+		}
+
+		if (position == whitespaceStart || !XmlChar.IsFirstNameChar (snapshot[position])) {
+			return false;
+		}
+
+		while (position < snapshot.Length && XmlChar.IsNameChar (snapshot[position])) {
+			position++;
+		}
+		SkipWhitespace ();
+		return position < snapshot.Length && snapshot[position] == '=';
+
+		void SkipWhitespace ()
+		{
+			while (position < snapshot.Length && XmlChar.IsWhitespace (snapshot[position])) {
+				position++;
+			}
 		}
 	}
 

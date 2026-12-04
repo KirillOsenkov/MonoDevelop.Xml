@@ -161,7 +161,13 @@ namespace MonoDevelop.Xml.Editor.Completion
 				bestMatch = filterFilteredList.FirstOrDefault (n => n.completionItem.FilterText.IndexOf (filterText, 0, StringComparison.OrdinalIgnoreCase) > -1);
 			} else {
 				// 99.% cases fall here
-				bestMatch = filterFilteredList.OrderByDescending (n => n.Item2.HasValue).ThenBy (n => n.Item2).FirstOrDefault ();
+				// the pattern matcher only compares words, so "data (" would match "data.txt" as well as "data (1).txt"
+				bestMatch = filterFilteredList
+					.OrderByDescending (n => n.Item2.HasValue)
+					.ThenByDescending (n => n.completionItem.FilterText.StartsWith (filterText, StringComparison.OrdinalIgnoreCase))
+					.ThenBy (n => n.Item2)
+					.ThenBy (n => GetSelectionOrder (n.completionItem))
+					.FirstOrDefault ();
 			}
 
 			// Only an exact or prefix match earns hard selection. A substring/fuzzy best match ("a" in "<![CDATA[",
@@ -226,6 +232,11 @@ namespace MonoDevelop.Xml.Editor.Completion
 
 			return new FilteredCompletionModel (listWithHighlights, selectedItemIndex, updatedFilters, selectionHint, centerSelection: true, uniqueItem: uniqueItem);
 		}
+
+		/// <summary>
+		/// Of the items that match the typed text equally well, the one with the lowest value is selected
+		/// </summary>
+		protected virtual int GetSelectionOrder (CompletionItem item) => 0;
 
 		// The pattern matcher splits "A.B" into container "A" and name "B" and matches candidates against "B" only,
 		// so "Menu." matches every "Menu*" item. In XML a dot is just part of the name ("Menu.Items"), so it is

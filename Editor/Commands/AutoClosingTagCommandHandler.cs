@@ -76,6 +76,10 @@ namespace MonoDevelop.Xml.Editor.Commands
 					AlignTypedClosingTag (args);
 				}
 
+				if (args.TypedChar is '/' or '>' && OvertypeSelfClosingTagEnd (args)) {
+					return;
+				}
+
 				if (!args.TextView.Options.GetAutoInsertClosingTag()) {
 					return;
 				}
@@ -91,6 +95,46 @@ namespace MonoDevelop.Xml.Editor.Commands
 			catch (Exception ex) {
 				loggerFactory.GetLogger<AutoClosingTagCommandHandler>(args.TextView).LogInternalException(ex);
 			}
+		}
+
+		/// <summary>
+		/// Committing a <see cref="Completion.XmlCompletionItemKind.SelfClosingElement"/> inserts the /> after the caret.
+		/// If the user types it, or types > to add content to the element, don't leave the inserted one behind.
+		/// Returns true if there is nothing else to do for the typed character.
+		/// </summary>
+		bool OvertypeSelfClosingTagEnd (TypeCharCommandArgs args)
+		{
+			var view = args.TextView;
+			var buffer = args.SubjectBuffer;
+
+			if (view.GetMultiSelectionBroker ().HasMultipleSelections || !parserProvider.TryGetParser (buffer, out var parser)) {
+				return false;
+			}
+
+			var position = view.Caret.Position.BufferPosition;
+			if (position.Snapshot.TextBuffer != buffer || !IsFollowedBy (position, "/>")) {
+				return false;
+			}
+
+			var spineParser = parser.GetSpineParser (position);
+
+			if (args.TypedChar == '>') {
+				// "<a>|/>": the tag is not self-closing any more
+				if (spineParser.Spine.Peek () is XElement el && el.IsEnded && el.Span.End == position.Position) {
+					buffer.Delete (new Span (position, 2));
+				}
+				return false;
+			}
+
+			if (spineParser.CurrentState is not XmlTagState) {
+				return false;
+			}
+
+			// "<a /|/>": keep the typed / and let the user type over the >
+			buffer.Delete (new Span (position, 1));
+			var caret = view.Caret.Position.BufferPosition;
+			XmlOvertypeSessions.Get (view).Start (new Span (caret, 0), new Span (caret, 1));
+			return true;
 		}
 
 		void InsertCloseTag (TypeCharCommandArgs args, CommandExecutionContext executionContext)
@@ -111,8 +155,13 @@ namespace MonoDevelop.Xml.Editor.Commands
 				return;
 			}
 
-			el = (XElement) spineParser.Spine.Peek ();
-			spineParser.AdvanceUntilClosed (el, position.Snapshot);
+			// the end of an existing start tag was typed, so there is nothing to close
+			if (IsClosedByExistingTag (spineParser, el, position.Snapshot)) {
+				if (IsFollowedBy (position, ">")) {
+					args.SubjectBuffer.Delete (new Span (position, 1));
+				}
+				return;
+			}
 
 			// also check for orphaned closing tags in this element's parent
 			// this is not as accurate as the tree parse we did above as it uses
@@ -171,6 +220,26 @@ namespace MonoDevelop.Xml.Editor.Commands
 			}
 
 			return;
+		}
+
+		// Whether the element has a closing tag that does not belong to an outer element with the same name:
+		// after typing the inner start tag in "<a><a></a>", the closing tag is the one of the outer element.
+		static bool IsClosedByExistingTag (XmlSpineParser spineParser, XElement el, ITextSnapshot snapshot)
+		{
+			var parents = el.Parents.OfType<XElement> ().ToList ();
+			int outermost = parents.FindLastIndex (p => p.IsNamed && p.Name.FullName == el.Name.FullName);
+
+			if (!spineParser.AdvanceUntilClosed (el, snapshot)) {
+				return false;
+			}
+
+			for (int i = 0; i <= outermost; i++) {
+				if (!spineParser.AdvanceUntilClosed (parents[i], snapshot)) {
+					return false;
+				}
+			}
+
+			return true;
 		}
 
 		private enum ClosingTagInsertionMode
